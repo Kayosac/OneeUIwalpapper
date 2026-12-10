@@ -7,12 +7,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 
 /**
- * «Страж касаний» — служба специальных возможностей, которая отвечает на один вопрос:
- * «под этой точкой экрана сейчас есть что-то от лаунчера или другое окно?».
+ * «Страж касаний» — служба специальных возможностей: замечает нажатия лаунчера и открытие окон.
  *
  * Лаунчер отдаёт обоям копию ВСЕХ касаний, в том числе по иконкам в меню приложений, в папках,
  * в контекстных меню. Обои спрашивают стража в момент тапа: если в точке лежит иконка, папка,
@@ -35,16 +33,39 @@ class TapGuardService : AccessibilityService() {
         val pkg = e.packageName?.toString() ?: return
         if (pkg == packageName) return                       // свои окна — их отсекает OwnUi
         val launcher = pkg == homePackage()
-        val hit = when (e.eventType) {
-            AccessibilityEvent.TYPE_VIEW_CLICKED, AccessibilityEvent.TYPE_VIEW_LONG_CLICKED -> launcher
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> true
+        val type = e.eventType
+        val counted = when (type) {
+            // нажатие в лаунчере — только по небольшому элементу (иконка, папка, пункт меню);
+            // клик по самой странице стола (так шлёт One UI после обновления) — это тап по обоям, не считаем
+            AccessibilityEvent.TYPE_VIEW_CLICKED, AccessibilityEvent.TYPE_VIEW_LONG_CLICKED -> launcher && smallSource(e)
+            // новое окно приложения (открылось приложение, всплыла папка лаунчера); системные окна
+            // (строка состояния, панель задач, боковая панель) — не считаем
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> appWindow(e.windowId)
             else -> false
         }
-        if (hit) {
+        val desc = "${if (launcher) "лаунчер" else pkg} · ${AccessibilityEvent.eventTypeToString(type)} · ${e.className?.toString()?.substringAfterLast('.')}"
+        if (counted) {
             lastLauncherEventAt = android.os.SystemClock.uptimeMillis()
-            lastEvent = "${if (launcher) "лаунчер" else pkg} · ${AccessibilityEvent.eventTypeToString(e.eventType)} · ${e.className?.toString()?.substringAfterLast('.')}"
+            lastEvent = desc
+        } else if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || launcher) {
+            lastSkipped = desc
         }
     }
+
+    /** Источник нажатия — не страница стола целиком (меньше 40 % экрана). Неизвестен — считаем небольшим. */
+    private fun smallSource(e: AccessibilityEvent): Boolean {
+        val n = e.source ?: return true
+        val r = Rect(); n.getBoundsInScreen(r)
+        val dm = resources.displayMetrics
+        return r.width().toDouble() * r.height() < 0.4 * dm.widthPixels * dm.heightPixels
+    }
+
+    /** Окно события — обычное окно приложения (не системное). Не нашли — считаем окном приложения. */
+    private fun appWindow(id: Int): Boolean = runCatching {
+        val w = windows.firstOrNull { it.id == id } ?: return@runCatching true
+        w.type == AccessibilityWindowInfo.TYPE_APPLICATION
+    }.getOrDefault(true)
+
     override fun onInterrupt() {}
     override fun onUnbind(intent: Intent?): Boolean { if (instance === this) instance = null; return super.onUnbind(intent) }
     override fun onDestroy() { if (instance === this) instance = null; super.onDestroy() }
@@ -59,53 +80,6 @@ class TapGuardService : AccessibilityService() {
         return ri?.activityInfo?.packageName?.also { home = it }
     }
 
-    /**
-     * true — в точке (экранные пиксели) лежит интерфейс лаунчера или другое окно: тап не обоям.
-     * false — только пустая страница рабочего стола. null — не удалось понять (тогда обои решают сами).
-     */
-    fun ownsPoint(x: Int, y: Int): Boolean? = runCatching {
-        val dm = resources.displayMetrics
-        val big = 0.4 * dm.widthPixels * dm.heightPixels        // «фон»: страница стола, вся раскладка
-        val pad = (14 * dm.density).toInt()                      // зазоры между иконками в меню приложений
-        val r = Rect()
-        val top = windows
-            .filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
-            .sortedByDescending { it.layer }
-            .firstOrNull { w -> w.getBoundsInScreen(r); r.contains(x, y) }
-            ?: return@runCatching false
-        val root = top.root ?: return@runCatching true
-        if (root.packageName?.toString() != homePackage()) {          // строка состояния, клавиатура, чужое окно
-            lastHit = "окно ${root.packageName}"
-            return@runCatching true
-        }
-        hit(root, x, y, big, pad, r, 0).also { if (!it) lastHit = "пусто — тап обоям" }
-    }.getOrNull()
-
-    private fun hit(n: AccessibilityNodeInfo, x: Int, y: Int, big: Double, pad: Int, r: Rect, depth: Int): Boolean {
-        if (depth > 40 || !n.isVisibleToUser) return false
-        n.getBoundsInScreen(r)
-        val area = r.width().toDouble() * r.height()
-        if (area in 1.0..big) {
-            // небольшой элемент лаунчера рядом с точкой: иконка, подпись, папка, меню, поле поиска
-            val interactive = n.isClickable || n.isLongClickable || n.isCheckable || n.isEditable ||
-                !n.text.isNullOrEmpty() || !n.contentDescription.isNullOrEmpty()
-            if (interactive) {
-                r.inset(-pad, -pad)
-                if (r.contains(x, y)) {
-                    // для проверки в настройках: что именно перекрыло тап (класс и id, без текста)
-                    lastHit = listOfNotNull(n.className?.toString()?.substringAfterLast('.'), n.viewIdResourceName?.substringAfterLast('/'))
-                        .joinToString(" · ")
-                    return true
-                }
-            }
-        }
-        for (i in 0 until n.childCount) {
-            val c = n.getChild(i) ?: continue
-            if (hit(c, x, y, big, pad, r, depth + 1)) return true
-        }
-        return false
-    }
-
     companion object {
         @Volatile var instance: TapGuardService? = null
             private set
@@ -116,8 +90,8 @@ class TapGuardService : AccessibilityService() {
         /** Последнее такое событие — для строки статуса в настройках. */
         @Volatile var lastEvent: String = ""
 
-        /** Что оказалось под последним тапом по обоям — для строки статуса в настройках. */
-        @Volatile var lastHit: String = ""
+        /** Последнее нажатие лаунчера, которое НЕ отменило тап (клик по самой странице и т.п.) — для настроек. */
+        @Volatile var lastSkipped: String = ""
 
         /** Включена ли служба в «Специальных возможностях» (даже если ещё не подключилась). */
         fun enabled(ctx: Context): Boolean {

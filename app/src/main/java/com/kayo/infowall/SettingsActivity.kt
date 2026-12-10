@@ -246,8 +246,8 @@ class SettingsActivity : OwnActivity() {
         else "✗ Разрешения нет — тап по часам и календарю ничего не откроет"
         tzStatus.text = when {
             TapGuardService.instance != null -> "✓ Страж работает — тапы по меню приложений и папкам виджеты не задевают" +
-                TapGuardService.lastHit.takeIf { it.isNotEmpty() }?.let { "\nПоследний тап по обоям: $it" }.orEmpty() +
-                TapGuardService.lastEvent.takeIf { it.isNotEmpty() }?.let { "\nПоследнее нажатие в лаунчере: $it" }.orEmpty()
+                TapGuardService.lastEvent.takeIf { it.isNotEmpty() }?.let { "\nПоследнее, что отменило тап: $it" }.orEmpty() +
+                TapGuardService.lastSkipped.takeIf { it.isNotEmpty() }?.let { "\nПоследнее пропущенное: $it" }.orEmpty()
             TapGuardService.enabled(this) -> "… Страж включён, подключается"
             else -> "✗ Страж выключен — тап по иконке в меню приложений может задеть виджет под ней"
         }

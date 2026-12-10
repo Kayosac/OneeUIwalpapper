@@ -205,7 +205,6 @@ open class InfoWallpaperService : WallpaperService() {
             if (fx != null && (renderer.padHit(x, y) != null || renderer.converterHit(x, y) != null)) { handleTap(x, y); return }
             if (mathEdit != null && renderer.mathPadHit(x, y) != null) { handleTap(x, y); return }
             val guard = TapGuardService.instance
-            if (guard != null && guard.ownsPoint(x.toInt(), y.toInt()) == true) return
             val at = SystemClock.uptimeMillis()
             pendingTap?.let { handler.removeCallbacks(it) }
             val r = Runnable {
